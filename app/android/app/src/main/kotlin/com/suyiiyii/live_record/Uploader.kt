@@ -19,6 +19,7 @@ import java.util.Locale
 class Uploader(private val prefs: android.content.SharedPreferences, private val dir: File, server: String, token: String, private val device: String,
                private val archive: File?) : Thread() {
     private val events = DeviceLog.channel()
+    private val driveClient = GoogleDriveUploader()
     @Volatile var target = UploadTarget.from(server, token)
         private set
     @Volatile var running = true
@@ -57,7 +58,12 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
 
         const val MAX_BATCH = 30        // pieces in one request
         const val BATCH_GAP_MS = 1500L  // starts further apart than this are not one stretch (only 1 s pieces get batched)
-        const val HALT_MS = 30 * 60_000L  // a refused queue tries again after this on its own (haltedAt)
+        const val HALT_MS = 30 * 60_000L  // a refused queue tries again after this on its own (haltedAt
+        const val DRIVE_TARGET_BYTES = 9_500_000L
+        const val DRIVE_FLUSH_BYTES = 8_800_000L
+        const val DRIVE_GAP_MS = 5 * 60_000L
+        const val DRIVE_MAX_AGE_MS = 35 * 60_000L
+        const val DRIVE_IDLE_MS = 90_000L)
         /** The latest upload's answer said the live page is open (slice.watched): until a minute after it (elapsedRealtime). */
         @Volatile var watchedUntil = 0L
         /** The pieces waiting, oldest first: the directory is the queue. */
@@ -121,6 +127,61 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
             if (code == 200 && current(account)) holding -= d
         } catch (e: Exception) { Log.w("live-record", "hold of $d not let go: ${e.message}"); sleep(5000) }
     }
+    private fun runGoogleDriveStep(account: UploadTarget, q: List<File>) {
+        for (k in prefs.all?.keys.orEmpty().filter { it.startsWith("end:") }) {
+            val d = k.removePrefix("end:")
+            if (q.none { deviceOf(it) == d }) prefs.edit().remove(k).apply()
+        }
+        if (q.isEmpty()) { sleep(500); return }
+        val devKey = deviceOf(q[0])
+        val devFiles = q.filter { deviceOf(it) == devKey }
+        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val firstDay = dayFmt.format(Date(startMs(devFiles[0])))
+        val b = mutableListOf<File>()
+        var totalBytes = 0L; var sizeFull = false; var hasNextSegment = false
+        for (f in devFiles) {
+            if (b.isNotEmpty()) {
+                val fDay = dayFmt.format(Date(startMs(f)))
+                val gap = startMs(f) - startMs(b.last())
+                if (fDay != firstDay || gap > DRIVE_GAP_MS) { hasNextSegment = true; break }
+                if (totalBytes + f.length() > DRIVE_TARGET_BYTES) { sizeFull = true; break }
+            }
+            b += f; totalBytes += f.length()
+        }
+        val now = System.currentTimeMillis()
+        val recordingStopped = prefs.contains("end:$devKey") || RecorderService.slicer == null
+        val ready = sizeFull || totalBytes >= DRIVE_FLUSH_BYTES || hasNextSegment || recordingStopped ||
+            (now - startMs(b.first()) >= DRIVE_MAX_AGE_MS) || (now - b.last().lastModified() >= DRIVE_IDLE_MS)
+        if (!ready) { sleep(2000); return }
+        val tmp = File(dir, ".gdrive_pack.tmp")
+        try {
+            val packed = OggRepacker.pack(b, tmp)
+            if (!current(account)) { tmp.delete(); return }
+            val startAt = startMs(b.first())
+            val endAt = maxOf(startMs(b.last()) + 1000L, startAt + packed.durationMs)
+            val timeFmt = SimpleDateFormat("HHmmss", Locale.US)
+            val cfgDevice = GoogleDriveUploader.resolveDeviceName(account.token, devKey.ifEmpty { device })
+            val remoteName = "${firstDay}_${timeFmt.format(Date(startAt))}_to_${timeFmt.format(Date(endAt))}_${cfgDevice}.ogg"
+            driveClient.uploadOgg(account.server, account.token, cfgDevice, tmp, remoteName, firstDay)
+            tmp.delete()
+            if (!current(account)) return
+            Log.i("live-record", "gdrive uploaded ${b.size} pieces -> $firstDay/$remoteName (${packed.bytes} bytes)")
+            b.forEach(::keep); sent += b.size; note = null; okAt = System.currentTimeMillis(); fails = 0
+        } catch (e: DriveAuthException) {
+            tmp.delete()
+            if (!current(account)) return
+            synchronized(changes) { if (current(account)) { haltedAt = System.currentTimeMillis(); prefs.edit().putLong("haltedAt", haltedAt).apply() } }
+            events.app(devKey.ifEmpty { device }, "upload_refused", "Google Drive 鉴权失败（HTTP ${e.code}）：${e.message}", "error")
+            note = say("uploadUnauthorized", "detail" to "HTTP ${e.code}")
+        } catch (e: Exception) {
+            tmp.delete()
+            if (!current(account)) return
+            Log.w("live-record", "gdrive upload failed (${fails + 1}): ${e.message}")
+            if (++fails == 1) { failedAt = System.currentTimeMillis(); events.app(devKey.ifEmpty { device }, "upload_fail", "Google Drive 上传失败：${e.message}", "error") }
+            note = say("uploadFailed", "detail" to e.message)
+            sleep(5000L * minOf(fails, 6))
+        }
+    }
 
     override fun run() {
         while (running) {
@@ -136,6 +197,10 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
                 haltedAt = 0
             }
             val q = files()
+            if (GoogleDriveUploader.isGoogleDriveServer(account.server)) {
+                runGoogleDriveStep(account, q)
+                continue
+            }
             letGo(q)
             ends(q)
             if (q.isEmpty()) { sleep(200); continue }
@@ -211,6 +276,7 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
      *  this recorder's upload queue; best effort, off this thread. */
     fun report(device: String, hw: Map<String, Any?>) = Thread {
         val account = target ?: return@Thread
+        if (GoogleDriveUploader.isGoogleDriveServer(account.server)) return@Thread
         try { post(account, "/api/device-status?device=${enc(device)}", org.json.JSONObject(hw + DeviceLog.phone() + queued(device)).toString().toByteArray(), "application/json") } catch (_: Exception) {}
     }.start()
 
@@ -226,6 +292,7 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
      *  unless the server answered it (offline, an older server's 404). */
     fun coverage(d: String, since: Long, until: Long): Pair<Long, List<LongArray>>? {
         val account = target ?: return null
+        if (GoogleDriveUploader.isGoogleDriveServer(account.server)) return null
         return try {
             val c = URL("${account.server}/api/coverage?device=${enc(d)}&since=$since&until=$until").openConnection() as HttpURLConnection
             c.connectTimeout = 10_000; c.readTimeout = 10_000
