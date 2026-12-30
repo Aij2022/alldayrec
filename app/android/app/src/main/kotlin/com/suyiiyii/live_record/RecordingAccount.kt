@@ -3,6 +3,8 @@ package com.suyiiyii.live_record
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.Environment
 import java.io.File
 import java.security.MessageDigest
 
@@ -88,7 +90,14 @@ internal object RecordingAccount {
         ctx.getSharedPreferences(if (key == QueueIdentity.LEGACY) "recorder" else "recorder-$key", Context.MODE_PRIVATE)
 
     fun root(ctx: Context) = QueueIdentity.root(ctx.filesDir, scope(ctx)).apply { mkdirs() }
-    fun external(ctx: Context) = QueueIdentity.root(ctx.getExternalFilesDir(null) ?: ctx.filesDir, scope(ctx))
+    fun external(ctx: Context): File {
+        val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_RECORDINGS), "AllDayRec")
+        } else {
+            ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        }
+        return QueueIdentity.root(base, scope(ctx))
+    }
     fun chunks(ctx: Context): File {
         val dir = File(root(ctx), "chunks")
         val authorized = scope(ctx) != QueueIdentity.OFF && prefs(ctx).uploadTarget() != null
