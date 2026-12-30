@@ -108,6 +108,29 @@ jobs:
         if: always()
         shell: bash
         run: rm -rf "$RUNNER_TEMP"/apk-signing-* "$RUNNER_TEMP"/sentry-cli
+    publish_latest:
+      if: github.ref == 'refs/heads/main'
+      needs: build
+      runs-on: ubuntu-24.04
+      timeout-minutes: 10
+      permissions:
+        contents: write
+      steps:
+        - name: Download built APK artifact
+          uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+          with:
+            artifact-ids: ${{ needs.build.outputs.artifact_id }}
+            merge-multiple: true
+            path: dist/apk
+        - name: Publish rolling latest-apk GitHub Release
+          working-directory: dist/apk
+          env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            SOURCE_COMMIT: ${{ needs.build.outputs.commit }}
+          run: |
+            gh release delete latest-apk --yes --cleanup-tag >/dev/null 2>&1 || true
+            gh release create latest-apk ./* --prerelease --target "$SOURCE_COMMIT" --title "Latest AllDayRec APK (Google Drive Direct)" --notes "Automated AllDayRec APK build from main (${SOURCE_COMMIT})"
 
   prune:
     needs: build
