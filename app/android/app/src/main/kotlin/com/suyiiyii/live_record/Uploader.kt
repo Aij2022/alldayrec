@@ -58,12 +58,12 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
 
         const val MAX_BATCH = 30        // pieces in one request
         const val BATCH_GAP_MS = 1500L  // starts further apart than this are not one stretch (only 1 s pieces get batched)
-        const val HALT_MS = 30 * 60_000L  // a refused queue tries again after this on its own (haltedAt
+        const val HALT_MS = 30 * 60_000L  // a refused queue tries again after this on its own (haltedAt)
         const val DRIVE_TARGET_BYTES = 9_500_000L
         const val DRIVE_FLUSH_BYTES = 8_800_000L
         const val DRIVE_GAP_MS = 5 * 60_000L
         const val DRIVE_MAX_AGE_MS = 35 * 60_000L
-        const val DRIVE_IDLE_MS = 90_000L)
+        const val DRIVE_IDLE_MS = 90_000L
         /** The latest upload's answer said the live page is open (slice.watched): until a minute after it (elapsedRealtime). */
         @Volatile var watchedUntil = 0L
         /** The pieces waiting, oldest first: the directory is the queue. */
