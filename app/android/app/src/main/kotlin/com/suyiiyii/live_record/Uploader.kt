@@ -7,8 +7,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /** Uploads the .ogg files in start order; a file is archived or deleted once the server has it, so the directory is
  *  the offline queue. What an answer means is answer(): a 5xx or no answer is tried again, forever; a piece the server
@@ -64,6 +66,37 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
         const val DRIVE_GAP_MS = 5 * 60_000L
         const val DRIVE_MAX_AGE_MS = 35 * 60_000L
         const val DRIVE_IDLE_MS = 90_000L
+        const val DRIVE_ALIGN_MIN_AGE_MS = 60_000L
+        val DRIVE_ALIGN_TZ: TimeZone = TimeZone.getTimeZone("Asia/Shanghai")
+
+        /** Returns the active daytime half-hour flush slot ("yyyy-MM-dd_HHmm", Asia/Shanghai) for 06:25..23:25
+         *  when [nowMs] is at/past :25 or :55, the queued audio started before that boundary and is >= 60 s old,
+         *  and the slot has not yet been flushed. Overnight (00:00..05:59 and 23:55) stays on natural size/age flush. */
+        fun halfHourFlushSlot(nowMs: Long, oldestStartMs: Long, lastSlotKey: String?): String? {
+            if (nowMs - oldestStartMs < DRIVE_ALIGN_MIN_AGE_MS) return null
+            val cal = Calendar.getInstance(DRIVE_ALIGN_TZ).apply { timeInMillis = nowMs }
+            val hour = cal.get(Calendar.HOUR_OF_DAY)
+            val minute = cal.get(Calendar.MINUTE)
+            val slotMin = when {
+                hour < 6 -> return null
+                hour == 23 && minute >= 55 -> return null
+                minute >= 55 -> 55
+                minute >= 25 -> 25
+                else -> return null
+            }
+            val slotBoundaryMs = (cal.clone() as Calendar).apply {
+                set(Calendar.MINUTE, slotMin)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            if (oldestStartMs >= slotBoundaryMs) return null
+            val key = String.format(
+                Locale.US, "%04d-%02d-%02d_%02d%02d",
+                cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH),
+                hour, slotMin
+            )
+            return if (key == lastSlotKey) null else key
+        }
         /** The latest upload's answer said the live page is open (slice.watched): until a minute after it (elapsedRealtime). */
         @Volatile var watchedUntil = 0L
         /** The pieces waiting, oldest first: the directory is the queue. */
@@ -135,7 +168,7 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
         if (q.isEmpty()) { sleep(500); return }
         val devKey = deviceOf(q[0])
         val devFiles = q.filter { deviceOf(it) == devKey }
-        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = DRIVE_ALIGN_TZ }
         val firstDay = dayFmt.format(Date(startMs(devFiles[0])))
         val b = mutableListOf<File>()
         var totalBytes = 0L; var sizeFull = false; var hasNextSegment = false
@@ -150,7 +183,10 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
         }
         val now = System.currentTimeMillis()
         val recordingStopped = prefs.contains("end:$devKey") || RecorderService.slicer == null
+        val slotPrefKey = "gdriveLastSlot:$devKey"
+        val alignSlot = halfHourFlushSlot(now, startMs(b.first()), prefs.getString(slotPrefKey, null))
         val ready = sizeFull || totalBytes >= DRIVE_FLUSH_BYTES || hasNextSegment || recordingStopped ||
+            (alignSlot != null) ||
             (now - startMs(b.first()) >= DRIVE_MAX_AGE_MS) || (now - b.last().lastModified() >= DRIVE_IDLE_MS)
         if (!ready) { sleep(2000); return }
         val tmp = File(dir, ".gdrive_pack.tmp")
@@ -159,13 +195,14 @@ class Uploader(private val prefs: android.content.SharedPreferences, private val
             if (!current(account)) { tmp.delete(); return }
             val startAt = startMs(b.first())
             val endAt = maxOf(startMs(b.last()) + 1000L, startAt + packed.durationMs)
-            val timeFmt = SimpleDateFormat("HHmmss", Locale.US)
+            val timeFmt = SimpleDateFormat("HHmmss", Locale.US).apply { timeZone = DRIVE_ALIGN_TZ }
             val cfgDevice = GoogleDriveUploader.resolveDeviceName(account.token, devKey.ifEmpty { device })
             val remoteName = "${firstDay}_${timeFmt.format(Date(startAt))}_to_${timeFmt.format(Date(endAt))}_${cfgDevice}.ogg"
             driveClient.uploadOgg(account.server, account.token, cfgDevice, tmp, remoteName, firstDay)
             tmp.delete()
             if (!current(account)) return
-            Log.i("live-record", "gdrive uploaded ${b.size} pieces -> $firstDay/$remoteName (${packed.bytes} bytes)")
+            if (alignSlot != null) prefs.edit().putString(slotPrefKey, alignSlot).apply()
+            Log.i("live-record", "gdrive uploaded ${b.size} pieces -> $firstDay/$remoteName (${packed.bytes} bytes, slot=${alignSlot ?: "-"})")
             b.forEach(::keep); sent += b.size; note = null; okAt = System.currentTimeMillis(); fails = 0
         } catch (e: DriveAuthException) {
             tmp.delete()

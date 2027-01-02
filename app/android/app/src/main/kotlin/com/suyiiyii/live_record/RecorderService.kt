@@ -356,8 +356,10 @@ class RecorderService : Service() {
         if (slicer == null) {
             Log.i("live-record", "starting slicer")
             startedAt = System.currentTimeMillis()
+            val bitrateBps = prefs.getInt("bitrateBps", 0).takeIf { it > 0 }
+                ?: GoogleDriveUploader.resolveBitrateBps(prefs.getString("server", null), prefs.getString("token", null))
             slicer = Slicer(dir, prefs.getInt("foreground", 5), prefs.getInt("background", 20), prefs.getInt("screenOff", 60), ble,
-                getSystemService(AudioManager::class.java), prefs.getString("device", "phone")!!).also {
+                getSystemService(AudioManager::class.java), prefs.getString("device", "phone")!!, bitrateBps).also {
                 it.foreground = foregroundApp
                 it.screenOff = !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive
                 it.start()

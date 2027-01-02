@@ -323,4 +323,37 @@ class UploaderTest {
             assertEquals(0L, up.haltedAt)
         } finally { up.running = false; up.join(3000); http.close(); dir.deleteRecursively() }
     }
+
+    @Test fun halfHourFlushSlotDaytimeAndDedup() {
+        fun shMs(y: Int, m: Int, d: Int, hh: Int, mm: Int, ss: Int = 0): Long {
+            val cal = java.util.Calendar.getInstance(Uploader.DRIVE_ALIGN_TZ)
+            cal.set(y, m - 1, d, hh, mm, ss)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            return cal.timeInMillis
+        }
+        // 06:25:05 with audio starting at 06:10 -> triggers 0625
+        assertEquals("2027-01-02_0625", Uploader.halfHourFlushSlot(shMs(2027, 1, 2, 6, 25, 5), shMs(2027, 1, 2, 6, 10), null))
+        // Already flushed 0625 -> null
+        assertEquals(null, Uploader.halfHourFlushSlot(shMs(2027, 1, 2, 6, 28, 0), shMs(2027, 1, 2, 6, 10), "2027-01-02_0625"))
+        // Fresh recording started AFTER 06:25 (at 06:40) -> do NOT flush for stale 0625 slot
+        assertEquals(null, Uploader.halfHourFlushSlot(shMs(2027, 1, 2, 6, 45, 0), shMs(2027, 1, 2, 6, 40), null))
+        // 06:55:02 with audio starting at 06:40 -> triggers 0655
+        assertEquals("2027-01-02_0655", Uploader.halfHourFlushSlot(shMs(2027, 1, 2, 6, 55, 2), shMs(2027, 1, 2, 6, 40), "2027-01-02_0625"))
+        // Too young (< 60s) -> null
+        assertEquals(null, Uploader.halfHourFlushSlot(shMs(2027, 1, 2, 12, 25, 5), shMs(2027, 1, 2, 12, 24, 30), null))
+        // Overnight 03:25 and 23:55 -> skipped
+        assertEquals(null, Uploader.halfHourFlushSlot(shMs(2027, 1, 2, 3, 25, 5), shMs(2027, 1, 2, 3, 0), null))
+        assertEquals(null, Uploader.halfHourFlushSlot(shMs(2027, 1, 2, 23, 55, 5), shMs(2027, 1, 2, 23, 30), null))
+        // 23:25 -> active
+        assertEquals("2027-01-02_2325", Uploader.halfHourFlushSlot(shMs(2027, 1, 2, 23, 25, 5), shMs(2027, 1, 2, 23, 0), null))
+    }
+
+    @Test fun resolveBitrateBpsFromTokenOrUrl() {
+        assertEquals(24_000, GoogleDriveUploader.resolveBitrateBps("https://www.googleapis.com/personal/alldayrec/inbox", "{}"))
+        assertEquals(24_000, GoogleDriveUploader.resolveBitrateBps(null, """{"bitrate":24}"""))
+        assertEquals(32_000, GoogleDriveUploader.resolveBitrateBps(null, """{"bitrate_bps":32000}"""))
+        assertEquals(16_000, GoogleDriveUploader.resolveBitrateBps("https://www.googleapis.com/personal/alldayrec/inbox?bitrate=16000", "{}"))
+        assertEquals(12_000, GoogleDriveUploader.resolveBitrateBps(null, """{"bitrate":4000}"""))
+        assertEquals(64_000, GoogleDriveUploader.resolveBitrateBps(null, """{"bitrate":128000}"""))
+    }
 }

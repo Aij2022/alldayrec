@@ -16,7 +16,8 @@ import java.nio.ByteBuffer
  *  named by the wall time of their first frame. With the BLE recorder as the source (`ble`) the microphone stays off:
  *  BleLink makes the pieces, as long as sliceS() says, and counts them in `files`. */
 class Slicer(private val dir: File, @Volatile var fgS: Int, @Volatile var bgS: Int, @Volatile var offS: Int,
-             private val ble: Boolean = false, private val am: AudioManager? = null, private val device: String = "phone") {
+             private val ble: Boolean = false, private val am: AudioManager? = null, private val device: String = "phone",
+             private val bitrateBps: Int = GoogleDriveUploader.DEFAULT_BITRATE_BPS) {
     private val events = DeviceLog.channel()
     @Volatile var foreground = true
     @Volatile var screenOff = false
@@ -40,7 +41,8 @@ class Slicer(private val dir: File, @Volatile var fgS: Int, @Volatile var bgS: I
     fun sliceS() = if (screenOff) offS else if (foreground) fgS else bgS
 
     fun start() {
-        android.util.Log.i("live-record", "slicer start fg=$fgS bg=$bgS off=$offS ble=$ble")
+        val effBitrate = bitrateBps.coerceIn(GoogleDriveUploader.MIN_BITRATE_BPS, GoogleDriveUploader.MAX_BITRATE_BPS)
+        android.util.Log.i("live-record", "slicer start fg=$fgS bg=$bgS off=$offS ble=$ble bitrate=$effBitrate")
         running = true
         if (!ble) thread = Thread { try { micLoop() } catch (e: Exception) { error = e.toString() } }.also { it.start() }
     }
@@ -119,8 +121,9 @@ class Slicer(private val dir: File, @Volatile var fgS: Int, @Volatile var bgS: I
         val minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord(SOURCE, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 4)
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+        val effBitrate = bitrateBps.coerceIn(GoogleDriveUploader.MIN_BITRATE_BPS, GoogleDriveUploader.MAX_BITRATE_BPS)
         codec.configure(MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, sr, 1).apply {
-            setInteger(MediaFormat.KEY_BIT_RATE, 24000)
+            setInteger(MediaFormat.KEY_BIT_RATE, effBitrate)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, sr * 2)  // one second of PCM
         }, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         codec.start()

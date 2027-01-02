@@ -33,6 +33,41 @@ class GoogleDriveUploader {
         private const val DEFAULT_FOLDER = "personal/alldayrec/inbox"
         private const val DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+        const val DEFAULT_BITRATE_BPS = 24_000
+        const val MIN_BITRATE_BPS = 12_000
+        const val MAX_BITRATE_BPS = 64_000
+
+        private fun normalizeBitrateBps(raw: Int): Int? {
+            if (raw <= 0) return null
+            val bps = if (raw <= 128) raw * 1000 else raw
+            return bps.coerceIn(MIN_BITRATE_BPS, MAX_BITRATE_BPS)
+        }
+
+        /** Resolve target Opus bitrate (bps) from Drive JSON token (`bitrate` / `bitrate_bps`) or server URL
+         *  query parameter (`?bitrate=...`), clamping to 12–64 kbps and defaulting to 24 kbps. */
+        fun resolveBitrateBps(server: String?, token: String?): Int {
+            if (!token.isNullOrBlank()) {
+                runCatching { decodeJsonToken(token) }.getOrNull()?.let { obj ->
+                    val fromJson = obj.optInt("bitrate_bps", 0).takeIf { it > 0 }
+                        ?: obj.optInt("bitrate", 0).takeIf { it > 0 }
+                    if (fromJson != null) normalizeBitrateBps(fromJson)?.let { return it }
+                }
+            }
+            if (!server.isNullOrBlank()) {
+                val query = runCatching { URI(server).rawQuery }.getOrNull().orEmpty()
+                for (pair in query.split('&')) {
+                    val eq = pair.indexOf('=')
+                    if (eq <= 0) continue
+                    val k = pair.substring(0, eq).lowercase()
+                    if (k == "bitrate" || k == "bitrate_bps") {
+                        pair.substring(eq + 1).toIntOrNull()?.let { raw ->
+                            normalizeBitrateBps(raw)?.let { return it }
+                        }
+                    }
+                }
+            }
+            return DEFAULT_BITRATE_BPS
+        }
 
         fun isGoogleDriveServer(server: String?): Boolean {
             if (server.isNullOrBlank()) return false
